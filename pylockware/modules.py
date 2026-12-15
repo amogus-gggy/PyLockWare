@@ -1,6 +1,6 @@
 """Public extension API. Registries are local to the caller, never global."""
 
-import ast
+from types import CodeType
 from abc import ABC, abstractmethod
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -30,8 +30,8 @@ class Module(ABC):
         """Initialize shared state once before visiting files."""
 
     @abstractmethod
-    def transform(self, tree: ast.Module, relative: Path, context: BuildContext) -> ast.Module:
-        """Return the updated syntax tree for a source-relative Python path."""
+    def transform(self, code: CodeType, relative: Path, context: BuildContext) -> CodeType:
+        """Return the updated module code object for a source-relative Python path."""
 
     def finish(self, context: BuildContext) -> None:
         """Validate or report results after compilation, before publication."""

@@ -1,10 +1,10 @@
-"""Compile transformed trees without writing intermediate Python sources."""
+"""Compile once and pass the resulting CPython code through each extension."""
 
-import ast
 import importlib.util
 import marshal
 import py_compile
 from pathlib import Path
+from types import CodeType
 
 from .modules import BuildContext, Module
 
@@ -15,18 +15,16 @@ def compile_module(source: Path, target: Path, relative: Path,
     raw = source.read_bytes()
     filename = relative.as_posix()
     try:
-        tree = ast.parse(raw, filename)
+        code = compile(raw, filename, "exec", dont_inherit=True)
         for module in modules:
-            tree = module.transform(tree, relative, context)
-            if not isinstance(tree, ast.Module):
-                raise TypeError(f"{module.name} must return ast.Module for {filename}")
-            ast.fix_missing_locations(tree)
-        code = compile(tree, filename, "exec", dont_inherit=True)
+            code = module.transform(code, relative, context)
+            if not isinstance(code, CodeType):
+                raise TypeError(f"{module.name} must return CodeType for {filename}")
     except SyntaxError as error:
         # Keep the error contract used by the CLI and existing callers.
         raise py_compile.PyCompileError(type(error), error, filename) from error
 
     # PEP 552 unchecked-hash header: magic, flags, eight-byte source hash.
-    # py_compile only accepts files, so serialize the compiled tree directly.
+    # py_compile only accepts files, so serialize the transformed code directly.
     header = importlib.util.MAGIC_NUMBER + (1).to_bytes(4, "little")
     target.write_bytes(header + importlib.util.source_hash(raw) + marshal.dumps(code))

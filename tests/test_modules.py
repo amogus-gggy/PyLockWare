@@ -1,5 +1,7 @@
 """Integration tests for the public extension API."""
 
+import dis
+import marshal
 import runpy
 import tempfile
 import unittest
@@ -46,9 +48,9 @@ class ModuleTests(unittest.TestCase):
                 events.append((self.name, "start"))
                 context.state.setdefault("files", [])
 
-            def transform(self, tree, relative, context):
+            def transform(self, code, relative, context):
                 context.state["files"].append((self.name, relative.name))
-                return tree
+                return code
 
             def finish(self, context):
                 events.append((self.name, tuple(context.state["files"])))
@@ -80,4 +82,40 @@ class ModuleTests(unittest.TestCase):
         (self.src / "main.py").touch()
         with self.assertRaisesRegex(ValueError, "Rejected"):
             build(self.src, self.out, registry=Registry(Reject()))
+        self.assertFalse(self.out.exists())
+
+    def test_bytecode_chain(self):
+        """A second transform sees the marker and its result reaches disk."""
+        class Rename(Module):
+            def transform(self, code, relative, context):
+                context.state["names"] = code.co_names
+                return code.replace(co_filename="assembled.py")
+
+            def finish(self, context):
+                if Signature.variable not in context.state["names"]:
+                    raise ValueError("Missing signature")
+
+        (self.src / "main.py").write_text(
+            "try:\n    result = 1 / 0\nexcept ZeroDivisionError:\n"
+            "    result = [n for n in range(3)]\n"
+        )
+        build(self.src, self.out, registry=Registry(Rename(), Signature()))
+        path = self.out / "main.pyc"
+        code = marshal.loads(path.read_bytes()[16:])
+        self.assertEqual(code.co_filename, "assembled.py")
+        ops = list(dis.get_instructions(code))
+        self.assertEqual([(i.opname, i.argval) for i in ops[1:3]], [
+            ("LOAD_CONST", Signature.value), ("STORE_NAME", Signature.variable)
+        ])
+        self.assertEqual(runpy.run_path(str(path))["result"], [0, 1, 2])
+
+    def test_invalid_module_result(self):
+        """Reject a broken extension before publishing the build."""
+        class Broken(Module):
+            def transform(self, code, relative, context):
+                return code.co_code
+
+        (self.src / "main.py").touch()
+        with self.assertRaisesRegex(TypeError, "Broken must return CodeType"):
+            build(self.src, self.out, registry=Registry(Broken()))
         self.assertFalse(self.out.exists())

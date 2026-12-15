@@ -1,8 +1,9 @@
 """Example module that adds a string to each compiled module's globals."""
 
-import ast
-import dis
 from pathlib import Path
+from types import CodeType
+
+from bytecode import Bytecode, Instr
 
 from .modules import BuildContext, Module
 
@@ -14,29 +15,25 @@ class Signature(Module):
     variable = "__pylockware__"
     value = "obfuscated by pylockware v3"
 
-    def transform(self, tree: ast.Module, relative: Path, context: BuildContext) -> ast.Module:
-        """Keep the original docstring, future imports and line numbers intact."""
-        # Never shadow an existing binding, including imports and definitions.
-        # A read alone (e.g. print(__pylockware__)) should see the marker.
-        code = compile(tree, relative.as_posix(), "exec", dont_inherit=True)
-        if self.variable in code.co_names and any(
-            op.opname in {"STORE_NAME", "STORE_GLOBAL"} and op.argval == self.variable
-            for op in dis.get_instructions(code)
+    def transform(self, code: CodeType, relative: Path, context: BuildContext) -> CodeType:
+        """Insert the marker once, leaving existing module bindings alone."""
+        instructions = Bytecode.from_code(code)
+        if any(
+            isinstance(op, Instr)
+            and op.name in {"STORE_NAME", "STORE_GLOBAL"}
+            and op.arg == self.variable
+            for op in instructions
         ):
-            return tree
+            return code
 
-        index = int(ast.get_docstring(tree) is not None)
-        while index < len(tree.body):
-            statement = tree.body[index]
-            if not isinstance(statement, ast.ImportFrom) or statement.module != "__future__":
-                break
-            index += 1
-
-        marker = ast.Assign(
-            targets=[ast.Name(id=self.variable, ctx=ast.Store())],
-            value=ast.Constant(value=self.value),
-        )
-        if index:
-            ast.copy_location(marker, tree.body[index - 1])
-        tree.body.insert(index, ast.fix_missing_locations(marker))
-        return tree
+        # Keep CPython's entry instruction first. Insert before any labels
+        # or protected regions so loops never repeat the assignment.
+        entry = instructions[0]
+        if not isinstance(entry, Instr) or entry.name != "RESUME":
+            raise ValueError(f"Expected module entry RESUME in {relative}")
+        instructions[1:1] = [
+            Instr("LOAD_CONST", self.value, location=entry.location),
+            Instr("STORE_NAME", self.variable, location=entry.location),
+        ]
+        # The assembler updates jump offsets, stack size and exception tables.
+        return instructions.to_code()
