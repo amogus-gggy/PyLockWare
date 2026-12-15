@@ -46,6 +46,11 @@ It inserts `__pylockware__ = "obfuscated by pylockware v3"` into each module
 at bytecode entry, preserving docstrings and future imports. It skips modules that already store
 that name at module level. This is a label only. Input files remain unchanged.
 
+Use `pylockware build src -o dist --dead-branch` to add a conditional jump
+to an unreachable `NOP` at each module's bytecode entry. The condition is
+always false. In the Python API, enable it with `Registry(Signature(), DeadBranch())`,
+importing `DeadBranch` from `pylockware`.
+
 Pass a registry to replace the defaults. An empty `Registry()` disables all
 extensions. The following example includes the signature and reports how
 many files were processed.

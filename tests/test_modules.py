@@ -7,7 +7,7 @@ import tempfile
 import unittest
 from pathlib import Path
 
-from pylockware import Module, Registry, Signature, build
+from pylockware import DeadBranch, Module, Registry, Signature, build
 
 
 class ModuleTests(unittest.TestCase):
@@ -68,6 +68,27 @@ class ModuleTests(unittest.TestCase):
             build(self.src, self.root / directory, registry=registry)
             self.assertEqual(events, [(n, "start") for n in names] +
                              [(n, visits) for n in names])
+
+    def test_dead_branch(self):
+        (self.src / "main.py").write_text(
+            '"""docs"""\nfrom __future__ import annotations\n'
+            'try:\n    result = 1 / 0\nexcept ZeroDivisionError:\n    result = 42\n'
+        )
+        build(self.src, self.out, registry=Registry(Signature(), DeadBranch()))
+        path = self.out / "main.pyc"
+        code = marshal.loads(path.read_bytes()[16:])
+        entry, condition, conditional, skip, dead, original, *_ = dis.get_instructions(code)
+        self.assertEqual(entry.opname, "RESUME")
+        self.assertEqual(condition.opname, "LOAD_CONST")
+        self.assertIs(condition.argval, False)
+        self.assertEqual((conditional.opname, conditional.argval),
+                         ("POP_JUMP_IF_TRUE", dead.offset))
+        self.assertEqual((skip.opname, skip.argval), ("JUMP_FORWARD", original.offset))
+        self.assertEqual(dead.opname, "NOP")
+        main = runpy.run_path(str(path))
+        self.assertEqual(main["result"], 42)
+        self.assertEqual(main["__doc__"], "docs")
+        self.assertEqual(main[Signature.variable], Signature.value)
 
     def test_opt_out(self):
         (self.src / "empty.py").touch()
