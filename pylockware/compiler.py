@@ -1,5 +1,6 @@
 """Compile once and pass the resulting CPython code through each extension."""
 
+import dis
 import importlib.util
 import marshal
 import py_compile
@@ -23,6 +24,20 @@ def compile_module(source: Path, target: Path, relative: Path,
     except SyntaxError as error:
         # Keep the error contract used by the CLI and existing callers.
         raise py_compile.PyCompileError(type(error), error, filename) from error
+
+    sentinels = context.state.get("DeadBranch.sentinels", {})
+    sentinel = sentinels.get(relative) if isinstance(sentinels, dict) else None
+    if sentinel is not None:
+        name_index = code.co_names.index(sentinel)
+        bytecode = bytearray(code.co_code)
+        instructions = dis.get_instructions(code)
+        for instruction in instructions:
+            if instruction.opname == "LOAD_NAME" and instruction.arg == name_index:
+                bytecode[instruction.offset + 1] = 255
+                code = code.replace(
+                    co_code=bytes(bytecode),
+                )
+                break
 
     # PEP 552 unchecked-hash header: magic, flags, eight-byte source hash.
     # py_compile only accepts files, so serialize the transformed code directly.

@@ -1,7 +1,7 @@
 from pathlib import Path
 from types import CodeType
 
-from bytecode import Bytecode, ConcreteInstr, Instr, Label
+from bytecode import Bytecode, Instr, Label
 from bytecode.instr import InstrLocation
 
 from .modules import BuildContext, Module
@@ -30,16 +30,5 @@ class DeadBranch(Module):
             original,
         ]
 
-        concrete = abstract.to_concrete_bytecode()
-        sentinel_idx = list(concrete.names).index(sentinel)
-
-        for instr in concrete:
-            if (
-                isinstance(instr, ConcreteInstr)
-                and instr.name == "LOAD_NAME"
-                and instr.arg == sentinel_idx
-            ):
-                instr.arg = 255
-                break
-
-        return concrete.to_code()
+        context.state.setdefault("DeadBranch.sentinels", {})[relative] = sentinel
+        return abstract.to_code()

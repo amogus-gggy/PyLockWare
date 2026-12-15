@@ -7,6 +7,8 @@ import tempfile
 import unittest
 from pathlib import Path
 
+from bytecode import Bytecode
+
 from pylockware import DeadBranch, Module, Registry, Signature, build
 
 
@@ -77,18 +79,25 @@ class ModuleTests(unittest.TestCase):
         build(self.src, self.out, registry=Registry(Signature(), DeadBranch()))
         path = self.out / "main.pyc"
         code = marshal.loads(path.read_bytes()[16:])
-        entry, condition, conditional, skip, dead, original, *_ = dis.get_instructions(code)
-        self.assertEqual(entry.opname, "RESUME")
-        self.assertEqual(condition.opname, "LOAD_CONST")
-        self.assertIs(condition.argval, False)
-        self.assertEqual((conditional.opname, conditional.argval),
-                         ("POP_JUMP_IF_TRUE", dead.offset))
-        self.assertEqual((skip.opname, skip.argval), ("JUMP_FORWARD", original.offset))
-        self.assertEqual(dead.opname, "NOP")
+        with self.assertRaises(IndexError):
+            list(dis.get_instructions(code))
         main = runpy.run_path(str(path))
         self.assertEqual(main["result"], 42)
         self.assertEqual(main["__doc__"], "docs")
         self.assertEqual(main[Signature.variable], Signature.value)
+
+    def test_dead_branch_allows_later_assembler(self):
+        class Reassemble(Module):
+            order = 30
+
+            def transform(self, code, relative, context):
+                return Bytecode.from_code(code).to_code()
+
+        (self.src / "main.py").write_text("answer = 42")
+        build(self.src, self.out, registry=Registry(DeadBranch(), Reassemble()))
+        code = marshal.loads((self.out / "main.pyc").read_bytes()[16:])
+        with self.assertRaises(IndexError):
+            list(dis.get_instructions(code))
 
     def test_opt_out(self):
         (self.src / "empty.py").touch()
