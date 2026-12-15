@@ -1,3 +1,0 @@
-"""
-PyLockWare GUI Module
-"""

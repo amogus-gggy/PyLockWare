@@ -1,3 +1,0 @@
-"""
-PyLockWare CLI Module
-"""
