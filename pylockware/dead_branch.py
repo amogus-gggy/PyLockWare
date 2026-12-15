@@ -1,3 +1,11 @@
+from pathlib import Path
+from types import CodeType
+
+from bytecode import Bytecode, Instr, Label
+from bytecode.instr import InstrLocation
+
+from .modules import BuildContext, Module
+
 class DeadBranch(Module):
     order = 20
 
