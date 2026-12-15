@@ -7,6 +7,7 @@ from .project import build
 
 
 def main() -> None:
+    """Resolve CLI and project options, then run the default pipeline."""
     parser = argparse.ArgumentParser(prog="pylockware")
     parser.add_argument("command", choices=["build"])
     parser.add_argument("source", nargs="?", type=Path)
@@ -21,7 +22,7 @@ def main() -> None:
         source = args.source or Path(settings.get("project_path", "."))
         output = args.output_dir or Path(settings.get("output_dir", "dist"))
         count = build(source, output)
-    except (OSError, ValueError, py_compile.PyCompileError) as error:
+    except (OSError, ValueError, TypeError, py_compile.PyCompileError) as error:
         parser.error(str(error))
     print(f"Compiled {count} modules into {output}")
 

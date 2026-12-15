@@ -32,3 +32,51 @@ The v2 transformations, GUI and executable packaging have been removed.
 
 Python API: `pylockware.build(Path("src"), Path("dist"))` returns the module count.
 Run tests with `python -m unittest`.
+
+## Module API
+
+By default both the CLI and Python API run [Signature](pylockware/signature.py).
+It inserts `__pylockware__ = "obfuscated by pylockware v3"` into each module
+after its docstring and future imports. It skips modules that already store
+that name at module level. This is a label only. Input files remain unchanged.
+
+Pass a registry to replace the defaults. An empty `Registry()` disables all
+extensions. The following example includes the signature and reports how
+many files were processed.
+
+```python
+import ast
+from pathlib import Path
+from pylockware import BuildContext, Module, Registry, Signature, build
+
+
+class CountFiles(Module):
+    order = 20  # Signature runs at 10.
+
+    def start(self, context: BuildContext) -> None:
+        context.state["CountFiles.paths"] = []
+
+    def transform(self, tree: ast.Module, relative: Path, context: BuildContext) -> ast.Module:
+        context.state["CountFiles.paths"].append(relative)
+        return tree
+
+    def finish(self, context: BuildContext) -> None:
+        print(len(context.state["CountFiles.paths"]), "files compiled")
+
+
+registry = Registry(Signature())
+registry.register(CountFiles())
+build(Path("src"), Path("dist"), registry=registry)
+```
+
+- Each build snapshots the registry and creates a fresh BuildContext.
+  Its source and output are absolute paths. Store per-build data in state,
+  since module instances can be reused across builds.
+- Names default to class names. Override the name property to register
+  multiple instances. Duplicate names raise ValueError.
+- Each phase runs in ascending order, preserving registration order for ties.
+  All start hooks run once, then each Python file passes through all transforms
+  in sequence. Each transform returns an ast.Module for the next one.
+- All finish hooks run once after successful compilation. The output directory
+  is published only after they succeed. Exceptions abort the build and discard
+  staged files. Only register trusted code.
