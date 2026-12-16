@@ -51,6 +51,13 @@ to an unreachable `NOP` at each module's bytecode entry. The condition is
 always false. In the Python API, enable it with `Registry(Signature(), DeadBranch())`,
 importing `DeadBranch` from `pylockware`.
 
+Use `pylockware build src -o dist --cfgmut` to add seeded control-flow
+obfuscation to each code object, including nested functions and comprehensions.
+It adds deterministic jump trampolines, unreachable branches, and extended
+arguments. In the Python API, enable it with `Registry(Signature(), CfgMut())`,
+importing `CfgMut` from `pylockware`. Its `seed`, `pad`, `bogus`, and `tramp`
+options control repeatability and the frequency of each change.
+
 Pass a registry to replace the defaults. An empty `Registry()` disables all
 extensions. The following example includes the signature and reports how
 many files were processed.
