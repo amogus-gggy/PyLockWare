@@ -19,7 +19,7 @@ from types import CodeType
 
 from bytecode import Bytecode, Instr
 
-from pylockware import BuildContext, Module
+from .modules import BuildContext, Module
 
 __all__ = ["CallDispatch"]
 
@@ -29,7 +29,7 @@ def __NAME__():
 
     _M = 0xFFFFFFFF
     _S = __SEED__
-    _FN = type(__NAME__)
+    _FN = __NAME__.__class__
 
     _L0 = {}
     _L1 = {}
@@ -72,7 +72,7 @@ def __NAME__():
         _L0[token] = k1
         _L1[k1] = k2
         _L2[k2] = fn
-        if type(fn) is not _FN:
+        if fn.__class__ is not _FN:
             return fn
         flags = fn.__code__.co_flags
         if flags & 0x200:
@@ -81,6 +81,10 @@ def __NAME__():
             @_wraps(fn)
             async def wrapper(*args, **kwargs):
                 return await _call(token, args, kwargs)
+        elif flags & 0x20:
+            @_wraps(fn)
+            def wrapper(*args, **kwargs):
+                yield from _call(token, args, kwargs)
         else:
             @_wraps(fn)
             def wrapper(*args, **kwargs):
