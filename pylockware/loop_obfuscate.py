@@ -28,7 +28,7 @@ def _contains_loop(code: CodeType) -> bool:
     return False
 
 
-def _insert_loop_guard(code: CodeType) -> tuple[CodeType, tuple[str, str] | None]:
+def _insert_loop_guard(code: CodeType) -> tuple[CodeType, tuple[str, str]]:
     """Preserve the complete fast-local layout, including unused slots."""
 
     abstract = Bytecode.from_code(code)
@@ -41,15 +41,15 @@ def _insert_loop_guard(code: CodeType) -> tuple[CodeType, tuple[str, str] | None
         raise ValueError(f"Expected RESUME in loop code {code.co_name}")
     dead, original = Label(), Label()
     location = InstrLocation(None, None, None, None)
-    # A full one-byte name table has no spare index for the legacy marker.
-    # Keep the branch stack-neutral without referencing the name table.
-    marker = None
-    body = [Instr("NOP", location=location)]
-    if len(code.co_names) < 255:
-        name = _unique(_SENTINEL, code.co_names)
-        marker = ("LOAD_NAME", name)
-        body = [Instr("LOAD_NAME", name, location=location),
-                Instr("POP_TOP", location=location)]
+    marker = _unique(_SENTINEL, code.co_consts)
+    # Keep three NOPs next to the marker as room for EXTENDED_ARG prefixes.
+    # invalidate_markers uses them when the constant table has no free 8-bit
+    # index, so the marker stays invalid even in code with large name tables.
+    body = [
+        *(Instr("NOP", location=location) for _ in range(3)),
+        Instr("LOAD_CONST", marker, location=location),
+        Instr("POP_TOP", location=location),
+    ]
     abstract[resume + 1:resume + 1] = [
         Instr("LOAD_CONST", False, location=location),
         Instr("POP_JUMP_IF_TRUE", dead, location=location),
@@ -62,7 +62,7 @@ def _insert_loop_guard(code: CodeType) -> tuple[CodeType, tuple[str, str] | None
     if (result.co_varnames != code.co_varnames or result.co_cellvars != code.co_cellvars
             or result.co_freevars != code.co_freevars):
         raise ValueError(f"Local slot layout changed in {code.co_qualname}")
-    return result, marker
+    return result, ("LOAD_CONST", marker)
 
 
 def _unique(prefix: str, pool: tuple[object, ...]) -> str:
@@ -86,13 +86,43 @@ def invalidate_markers(code: CodeType,
         )
         if constants != current.co_consts:
             current = current.replace(co_consts=constants)
+        instructions = list(dis.get_instructions(current))
+        by_offset = {instruction.offset: instruction for instruction in instructions}
         bytecode = bytearray(current.co_code)
         changed = False
-        for instruction in dis.get_instructions(current):
+        for instruction in instructions:
             if (instruction.opname, instruction.argval) in marker_set:
-                # The marker is assigned a small operand first. 255 is outside
-                # the selected table, so readers fail before reaching the loop.
-                bytecode[instruction.offset + 1] = 255
+                if instruction.opname == "LOAD_CONST" and len(current.co_consts) > 255:
+                    # Index 255 can still be valid in a full 256-entry table.
+                    # Turn the adjacent placeholders into enough prefixes for
+                    # a maximal 32-bit operand, which is outside the table.
+                    prefix_instructions = []
+                    offset = instruction.offset - 2
+                    while offset in by_offset:
+                        previous = by_offset[offset]
+                        if previous.opname not in {"EXTENDED_ARG", "NOP"}:
+                            break
+                        prefix_instructions.append(previous)
+                        offset -= 2
+
+                    existing = [item for item in prefix_instructions
+                                if item.opname == "EXTENDED_ARG"]
+                    needed = max(0, 3 - len(existing))
+                    placeholders = [item for item in prefix_instructions
+                                    if item.opname == "NOP"]
+                    if len(placeholders) < needed:
+                        raise ValueError(
+                            f"Could not invalidate loop marker in {current.co_qualname}"
+                        )
+                    prefixes = [item.offset for item in existing]
+                    prefixes.extend(item.offset for item in placeholders[:needed])
+                    for prefix_offset in prefixes:
+                        bytecode[prefix_offset] = dis.opmap["EXTENDED_ARG"]
+                        bytecode[prefix_offset + 1] = 255
+                    bytecode[instruction.offset + 1] = 255
+                else:
+                    # With at most 255 constants, index 255 is out of range.
+                    bytecode[instruction.offset + 1] = 255
                 changed = True
         return current.replace(co_code=bytes(bytecode)) if changed else current
 
@@ -121,8 +151,7 @@ class LoopObfuscate(Module):
                 current = current.replace(co_consts=constants)
             if _contains_loop(current):
                 current, marker = _insert_loop_guard(current)
-                if marker is not None:
-                    markers.append(marker)
+                markers.append(marker)
             return current
 
         result = walk(code)
