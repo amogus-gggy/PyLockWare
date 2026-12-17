@@ -79,6 +79,39 @@ result = f(), f.__code__.co_varnames
 result = f()
 """)
 
+    def test_loop_transform_preserves_slots_at_name_boundary(self):
+        for count in (254, 255, 256, 512):
+            with self.subTest(names=count), tempfile.TemporaryDirectory() as temp:
+                root = Path(temp)
+                src = root / "src"
+                src.mkdir()
+                names = "".join(f"            g{i}\n" for i in range(count))
+                source = """def outer(value):
+    def f(arg, /, *args, flag=False, **kwargs):
+        if False:
+            unused = 1
+        if flag:
+""" + names + """
+        for i in args:
+            arg += i
+        return lambda: (arg, value, kwargs)
+    return f
+f = outer(7)
+"""
+                reference = {}
+                exec(compile(source, "main.py", "exec"), reference)
+                before = reference["f"].__code__
+                self.assertEqual(len(before.co_names), count)
+                (src / "main.py").write_text(source)
+                build(src, root / "out", registry=Registry(LoopObfuscate()))
+                f = runpy.run_path(str(root / "out/main.pyc"))["f"]
+                after = f.__code__
+                self.assertNotEqual(before.co_code, after.co_code)
+                self.assertEqual(before.co_varnames, after.co_varnames)
+                self.assertEqual(before.co_freevars, after.co_freevars)
+                self.assertEqual(before.co_cellvars, after.co_cellvars)
+                self.assertEqual(f(1, 2, 3, x=4)(), (6, 7, {"x": 4}))
+
     def test_lines(self):
         self.compare("""
 import sys

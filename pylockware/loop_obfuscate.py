@@ -29,33 +29,40 @@ def _contains_loop(code: CodeType) -> bool:
 
 
 def _insert_loop_guard(code: CodeType) -> tuple[CodeType, tuple[str, str] | None]:
-    """Keep the original object if reassembly would change its local slots."""
-    if len(code.co_names) >= 255:
-        return code, None
-    op = "LOAD_NAME"
-    marker = _unique(_SENTINEL, code.co_names)
+    """Preserve the complete fast-local layout, including unused slots."""
 
     abstract = Bytecode.from_code(code)
+    # bytecode seeds the slot table from argnames. The signature itself is
+    # defined by argcount, posonlyargcount, kwonlyargcount and the flags.
+    abstract.argnames = list(code.co_varnames)
     resume = next((index for index, item in enumerate(abstract)
                    if isinstance(item, Instr) and item.name == "RESUME"), None)
     if resume is None:
         raise ValueError(f"Expected RESUME in loop code {code.co_name}")
     dead, original = Label(), Label()
     location = InstrLocation(None, None, None, None)
+    # A full one-byte name table has no spare index for the legacy marker.
+    # Keep the branch stack-neutral without referencing the name table.
+    marker = None
+    body = [Instr("NOP", location=location)]
+    if len(code.co_names) < 255:
+        name = _unique(_SENTINEL, code.co_names)
+        marker = ("LOAD_NAME", name)
+        body = [Instr("LOAD_NAME", name, location=location),
+                Instr("POP_TOP", location=location)]
     abstract[resume + 1:resume + 1] = [
         Instr("LOAD_CONST", False, location=location),
         Instr("POP_JUMP_IF_TRUE", dead, location=location),
         Instr("JUMP_FORWARD", original, location=location),
         dead,
-        Instr(op, marker, location=location),
+        *body,
         original,
     ]
     result = abstract.to_code()
-    # Optimized-away stores still reserve fast locals visible to exec/locals.
     if (result.co_varnames != code.co_varnames or result.co_cellvars != code.co_cellvars
             or result.co_freevars != code.co_freevars):
-        return code, None
-    return result, (op, marker)
+        raise ValueError(f"Local slot layout changed in {code.co_qualname}")
+    return result, marker
 
 
 def _unique(prefix: str, pool: tuple[object, ...]) -> str:
@@ -97,7 +104,6 @@ class LoopObfuscate(Module):
 
     The transform is bytecode-only. It leaves code without loops unchanged and
     recursively handles nested functions, generators, and comprehensions.
-    Skip objects with large name tables or incompatible local layouts.
     """
 
     order = 90

@@ -60,11 +60,12 @@ options control repeatability and the frequency of each change.
 
 Use `pylockware build src -o dist --loop-obfuscate` to apply the bytecode
 loop transform to modules and nested code objects. A standalone `await` or
-`yield from` does not count as a loop. The transform skips individual code
-objects with 255 or more names or when reassembly changes local, cell or
-free variable slots. Nested objects are processed independently.
-Transformed objects contain an unreachable invalid operand, so tools such
-as `dis` and `inspect` may fail on them. In the Python API, import
+`yield from` does not count as a loop. The transform preserves local slots, including
+ones reserved by optimized-away assignments. Nested objects are processed
+independently. Objects with 255 or more names use a valid unreachable
+`NOP` branch and remain disassemblable with this extension alone. Smaller
+objects retain the legacy invalid operand, which can break `dis` and
+`inspect`. In the Python API, import
 `LoopObfuscate` from `pylockware` and use `Registry(Signature(), LoopObfuscate())`.
 
 Pass a registry to replace the defaults. An empty `Registry()` disables all
