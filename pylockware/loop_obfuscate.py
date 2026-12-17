@@ -107,6 +107,10 @@ def invalidate_markers(code: CodeType,
 
                     existing = [item for item in prefix_instructions
                                 if item.opname == "EXTENDED_ARG"]
+                    if len(existing) > 3:
+                        raise ValueError(
+                            f"Too many argument prefixes in {current.co_qualname}"
+                        )
                     needed = max(0, 3 - len(existing))
                     placeholders = [item for item in prefix_instructions
                                     if item.opname == "NOP"]
@@ -116,9 +120,17 @@ def invalidate_markers(code: CodeType,
                         )
                     prefixes = [item.offset for item in existing]
                     prefixes.extend(item.offset for item in placeholders[:needed])
-                    for prefix_offset in prefixes:
+                    prefixes.sort()
+                    if len(prefixes) != 3:
+                        raise ValueError(
+                            f"Could not invalidate loop marker in {current.co_qualname}"
+                        )
+                    # Keep the value below the signed 32-bit boundary. On
+                    # CPython 3.12, 0xFFFFFFFF is decoded as -1 and can index
+                    # the last constant instead of failing.
+                    for index, prefix_offset in enumerate(prefixes):
                         bytecode[prefix_offset] = dis.opmap["EXTENDED_ARG"]
-                        bytecode[prefix_offset + 1] = 255
+                        bytecode[prefix_offset + 1] = 127 if index == 0 else 255
                     bytecode[instruction.offset + 1] = 255
                 else:
                     # With at most 255 constants, index 255 is out of range.
