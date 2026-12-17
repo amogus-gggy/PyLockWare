@@ -68,6 +68,12 @@ objects retain the legacy invalid operand, which can break `dis` and
 `inspect`. In the Python API, import
 `LoopObfuscate` from `pylockware` and use `Registry(Signature(), LoopObfuscate())`.
 
+Use `pylockware build src -o dist --call-dispatch` to wrap referenced module-level
+functions with a layered call dispatcher. It supports synchronous and asynchronous
+functions; nested functions, class methods and built-ins are left unchanged. In the
+Python API, import `CallDispatch` from `pylockware` and use
+`Registry(Signature(), CallDispatch())`.
+
 Pass a registry to replace the defaults. An empty `Registry()` disables all
 extensions. The following example includes the signature and reports how
 many files were processed.

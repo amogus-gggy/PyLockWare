@@ -4,6 +4,7 @@ import tomllib
 from pathlib import Path
 
 from .cfgmut import CfgMut
+from .call_dispatch import CallDispatch
 from .dead_branch import DeadBranch
 from .loop_obfuscate import LoopObfuscate
 from .modules import Registry
@@ -23,6 +24,8 @@ def main() -> None:
                         help="Obfuscate control flow in compiled code objects")
     parser.add_argument("--loop-obfuscate", action="store_true",
                         help="Prevent decompilers from recognizing compiled loops")
+    parser.add_argument("--call-dispatch", action="store_true",
+                        help="Route module function calls through generated dispatch tables")
     args = parser.parse_args()
     try:
         config = Path("pyproject.toml")
@@ -39,8 +42,10 @@ def main() -> None:
             transforms.append(CfgMut())
         if args.loop_obfuscate:
             transforms.append(LoopObfuscate())
+        if args.call_dispatch:
+            transforms.append(CallDispatch())
         registry = Registry(*transforms) if (
-            args.dead_branch or args.cfgmut or args.loop_obfuscate
+            args.dead_branch or args.cfgmut or args.loop_obfuscate or args.call_dispatch
         ) else None
         count = build(source, output, registry=registry)
     except (OSError, ValueError, TypeError, py_compile.PyCompileError) as error:
