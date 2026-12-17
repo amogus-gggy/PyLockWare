@@ -73,6 +73,9 @@ functions with a layered call dispatcher. It supports synchronous and asynchrono
 functions; nested functions, class methods and built-ins are left unchanged. In the
 Python API, import `CallDispatch` from `pylockware` and use
 `Registry(Signature(), CallDispatch())`.
+The dispatcher and wrappers are assembled directly from bytecode instructions; no
+Python source template is compiled to create them. Set `CallDispatch(hops=1..8)` to
+choose the lookup-chain depth.
 
 Pass a registry to replace the defaults. An empty `Registry()` disables all
 extensions. The following example includes the signature and reports how
