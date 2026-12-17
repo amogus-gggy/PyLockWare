@@ -61,10 +61,10 @@ options control repeatability and the frequency of each change.
 Use `pylockware build src -o dist --loop-obfuscate` to make code objects that
 contain `for`, `while`, or asynchronous loops fail normal bytecode
 disassembly. The bytecode-only transform recursively handles nested functions
-and comprehensions and leaves code objects without loops unchanged. It appends
-an unreachable instruction with an invalid name index after the code object's
-return; execution is unchanged, while decompilers cannot reconstruct that code
-object. In the Python API, enable it with
+and comprehensions and leaves code objects without loops unchanged. It inserts
+an unreachable guard before each loop-bearing body. Execution is unchanged,
+while decompilers stop before reconstructing that code object. In the Python
+API, enable it with
 `Registry(Signature(), LoopObfuscate())`, importing `LoopObfuscate` from
 `pylockware`.
 
