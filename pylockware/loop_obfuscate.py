@@ -15,29 +15,25 @@ _SENTINEL = "\x00__pylockware_loop_obfuscation_dead__\x00"
 
 def _contains_loop(code: CodeType) -> bool:
     """Return whether this code object contains a compiled loop edge."""
-    for instruction in dis.get_instructions(code):
-        if instruction.opname == "FOR_ITER":
+    instructions = list(dis.get_instructions(code))
+    send_ends = {i.offset for i in instructions if i.opname == "END_SEND"}
+    for instruction in instructions:
+        if instruction.opname in {"FOR_ITER", "GET_ANEXT"}:
             return True
-        if (instruction.opcode in dis.hasjrel
-                and isinstance(instruction.argval, int)
-                and instruction.argval <= instruction.offset):
+        # The SEND retry and CLEANUP_THROW paths also jump backwards
+        # for a single await or yield from.
+        if (instruction.opname == "JUMP_BACKWARD"
+                and instruction.argval not in send_ends):
             return True
     return False
 
 
-def _insert_loop_guard(code: CodeType) -> tuple[CodeType, tuple[str, str]]:
-    """Insert an unreachable marker before the code object's body."""
-    if len(code.co_names) < 255:
-        op = "LOAD_NAME"
-        marker = _unique(_SENTINEL, code.co_names)
-    elif len(code.co_varnames) < 255:
-        op = "LOAD_FAST"
-        marker = _unique(_SENTINEL, code.co_varnames)
-    elif len(code.co_consts) <= 253:
-        op = "LOAD_CONST"
-        marker = _unique(_SENTINEL, code.co_consts)
-    else:
-        raise ValueError(f"No small operand table available for loop code {code.co_name}")
+def _insert_loop_guard(code: CodeType) -> tuple[CodeType, tuple[str, str] | None]:
+    """Keep the original object if reassembly would change its local slots."""
+    if len(code.co_names) >= 255:
+        return code, None
+    op = "LOAD_NAME"
+    marker = _unique(_SENTINEL, code.co_names)
 
     abstract = Bytecode.from_code(code)
     resume = next((index for index, item in enumerate(abstract)
@@ -54,7 +50,12 @@ def _insert_loop_guard(code: CodeType) -> tuple[CodeType, tuple[str, str]]:
         Instr(op, marker, location=location),
         original,
     ]
-    return abstract.to_code(), (op, marker)
+    result = abstract.to_code()
+    # Optimized-away stores still reserve fast locals visible to exec/locals.
+    if (result.co_varnames != code.co_varnames or result.co_cellvars != code.co_cellvars
+            or result.co_freevars != code.co_freevars):
+        return code, None
+    return result, (op, marker)
 
 
 def _unique(prefix: str, pool: tuple[object, ...]) -> str:
@@ -92,13 +93,11 @@ def invalidate_markers(code: CodeType,
 
 
 class LoopObfuscate(Module):
-    """Make loop-bearing code objects undecodable by normal decompilers.
+    """Apply the loop guard where the local layout can be preserved.
 
     The transform is bytecode-only. It leaves code without loops unchanged and
     recursively handles nested functions, generators, and comprehensions.
-    It inserts an unreachable guard before each loop-bearing body. Bytecode
-    readers hit an invalid operand before reconstructing the loop, while normal
-    execution skips the guard.
+    Skip objects with large name tables or incompatible local layouts.
     """
 
     order = 90
@@ -116,7 +115,8 @@ class LoopObfuscate(Module):
                 current = current.replace(co_consts=constants)
             if _contains_loop(current):
                 current, marker = _insert_loop_guard(current)
-                markers.append(marker)
+                if marker is not None:
+                    markers.append(marker)
             return current
 
         result = walk(code)

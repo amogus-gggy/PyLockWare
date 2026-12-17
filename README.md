@@ -58,15 +58,14 @@ arguments. In the Python API, enable it with `Registry(Signature(), CfgMut())`,
 importing `CfgMut` from `pylockware`. Its `seed`, `pad`, `bogus`, and `tramp`
 options control repeatability and the frequency of each change.
 
-Use `pylockware build src -o dist --loop-obfuscate` to make code objects that
-contain `for`, `while`, or asynchronous loops fail normal bytecode
-disassembly. The bytecode-only transform recursively handles nested functions
-and comprehensions and leaves code objects without loops unchanged. It inserts
-an unreachable guard before each loop-bearing body. Execution is unchanged,
-while decompilers stop before reconstructing that code object. In the Python
-API, enable it with
-`Registry(Signature(), LoopObfuscate())`, importing `LoopObfuscate` from
-`pylockware`.
+Use `pylockware build src -o dist --loop-obfuscate` to apply the bytecode
+loop transform to modules and nested code objects. A standalone `await` or
+`yield from` does not count as a loop. The transform skips individual code
+objects with 255 or more names or when reassembly changes local, cell or
+free variable slots. Nested objects are processed independently.
+Transformed objects contain an unreachable invalid operand, so tools such
+as `dis` and `inspect` may fail on them. In the Python API, import
+`LoopObfuscate` from `pylockware` and use `Registry(Signature(), LoopObfuscate())`.
 
 Pass a registry to replace the defaults. An empty `Registry()` disables all
 extensions. The following example includes the signature and reports how
