@@ -5,6 +5,7 @@ from pathlib import Path
 
 from .cfgmut import CfgMut
 from .dead_branch import DeadBranch
+from .loop_obfuscate import LoopObfuscate
 from .modules import Registry
 from .project import build
 from .signature import Signature
@@ -20,6 +21,8 @@ def main() -> None:
                         help="Insert a dead branch at each module's bytecode entry")
     parser.add_argument("--cfgmut", action="store_true",
                         help="Obfuscate control flow in compiled code objects")
+    parser.add_argument("--loop-obfuscate", action="store_true",
+                        help="Prevent decompilers from recognizing compiled loops")
     args = parser.parse_args()
     try:
         config = Path("pyproject.toml")
@@ -34,7 +37,11 @@ def main() -> None:
             transforms.append(DeadBranch())
         if args.cfgmut:
             transforms.append(CfgMut())
-        registry = Registry(*transforms) if args.dead_branch or args.cfgmut else None
+        if args.loop_obfuscate:
+            transforms.append(LoopObfuscate())
+        registry = Registry(*transforms) if (
+            args.dead_branch or args.cfgmut or args.loop_obfuscate
+        ) else None
         count = build(source, output, registry=registry)
     except (OSError, ValueError, TypeError, py_compile.PyCompileError) as error:
         parser.error(str(error))

@@ -8,6 +8,7 @@ from pathlib import Path
 from types import CodeType
 
 from .modules import BuildContext, Module
+from .loop_obfuscate import invalidate_markers
 
 
 def compile_module(source: Path, target: Path, relative: Path,
@@ -38,6 +39,11 @@ def compile_module(source: Path, target: Path, relative: Path,
                     co_code=bytes(bytecode),
                 )
                 break
+
+    loop_markers = context.state.get("LoopObfuscate.markers", {})
+    markers = loop_markers.get(relative, ()) if isinstance(loop_markers, dict) else ()
+    if markers:
+        code = invalidate_markers(code, markers)
 
     # PEP 552 unchecked-hash header: magic, flags, eight-byte source hash.
     # py_compile only accepts files, so serialize the transformed code directly.
