@@ -11,7 +11,7 @@ import unittest
 from pathlib import Path
 from types import CodeType
 
-from pylockware import CallDispatch, CfgMut, Registry, Signature, build
+from pylockware import CallDispatch, CfgMut, LoopObfuscate, Registry, Signature, build
 
 
 class CallDispatchTests(unittest.TestCase):
@@ -27,8 +27,10 @@ class CallDispatchTests(unittest.TestCase):
                 "    return add(value, 2)\n\n"
                 "answer = calculate(40)\n"
             )
+            pipelines = [(), (LoopObfuscate(),)]
             # CfgMut's assembler currently supports CPython 3.12.
-            pipelines = ((), (CfgMut(),)) if sys.version_info[:2] == (3, 12) else ((),)
+            if sys.version_info[:2] == (3, 12):
+                pipelines.append((CfgMut(), LoopObfuscate()))
             for transforms in pipelines:
                 with self.subTest(transforms=transforms):
                     output = root / f"dist-{len(transforms)}"
@@ -51,6 +53,15 @@ class CallDispatchTests(unittest.TestCase):
                         self.assertIn(resolver, loads)
                         self.assertNotIn(target, loads)
                     self.assertIn("add", functions[resolver].co_names)
+                    if not transforms:
+                        ops = list(dis.get_instructions(functions[resolver]))
+                        branch = next(op for op in ops if op.opname == "POP_JUMP_IF_TRUE")
+                        alternate = next(op for op in ops if op.opname == "JUMP_FORWARD")
+                        back_edge = next(op for op in ops if op.opname == "JUMP_BACKWARD")
+                        self.assertEqual(branch.argval, back_edge.argval)
+                        self.assertLess(alternate.offset, branch.argval)
+                        self.assertLess(branch.argval, alternate.argval)
+                        self.assertLess(alternate.argval, back_edge.offset)
                     self.assertEqual(runpy.run_path(str(path))["answer"], 42)
 
     def test_dispatch_preserves_lookup_scope_and_argument_order(self):

@@ -38,29 +38,67 @@ def _all_names(code: CodeType) -> set[str]:
 
 
 def _resolver_code(
-    module: CodeType, name: str, targets: list[str], tables: list[tuple[int, ...]]
+    module: CodeType, name: str, targets: list[str], routes: tuple[int, ...]
 ) -> CodeType:
     """Resolve a slot to the current binding in the caller's lookup scope."""
-    selector = "slot"
     namespace = "namespace"
+    first, second, select = Label(), Label(), Label()
     result = Label()
+
+    def subscript() -> Instr:
+        if "BINARY_SUBSCR" in dis.opmap:
+            return Instr("BINARY_SUBSCR")
+        return Instr("BINARY_OP", BinaryOp.SUBSCR)
+
+    def branch_if_true(target: Label) -> list[Instr]:
+        # 3.13+ requires a bool on the stack for conditional jumps.
+        ops = [Instr("TO_BOOL")] if "TO_BOOL" in dis.opmap else []
+        return [*ops, Instr("POP_JUMP_IF_TRUE", target)]
+
+    def exit_if_terminal() -> list[Instr]:
+        return [
+            Instr("COPY", 1),
+            Instr("LOAD_CONST", 0),
+            Instr("COMPARE_OP", Compare.LT),
+            *branch_if_true(select),
+        ]
+
+    # Both blocks are reachable from entry and from each other. The pair on
+    # the evaluation stack has opposite order at their entry points.
     instructions = [
         Instr("RESUME", 0),
-        *(Instr("LOAD_CONST", table) for table in reversed(tables)),
-        Instr("LOAD_FAST", selector),
+        Instr("LOAD_CONST", routes),
+        Instr("LOAD_FAST", "slot"),
+        Instr("COPY", 1),
+        Instr("LOAD_CONST", 1),
+        Instr("BINARY_OP", BinaryOp.AND),
+        *branch_if_true(first),
+        Instr("SWAP", 2),
+        Instr("JUMP_FORWARD", second),
+        first,  # [routes, slot]
+        Instr("COPY", 2),
+        Instr("SWAP", 2),
+        subscript(),
+        *exit_if_terminal(),
+        Instr("SWAP", 2),
+        second,  # [slot, routes]
+        Instr("COPY", 1),
+        Instr("SWAP", 3),
+        subscript(),
+        *exit_if_terminal(),
+        Instr("JUMP_BACKWARD", first),
+        select,  # [routes, complemented target index]
+        Instr("SWAP", 2),
+        Instr("POP_TOP"),
+        Instr("UNARY_INVERT"),
     ]
-    for _ in tables:
-        if "BINARY_SUBSCR" in dis.opmap:
-            instructions.append(Instr("BINARY_SUBSCR"))
-        else:
-            instructions.append(Instr("BINARY_OP", BinaryOp.SUBSCR))
-    instructions.append(Instr("STORE_FAST", selector))
 
     def emit_targets(start: int, stop: int) -> None:
         if stop - start == 1:
             target = targets[start]
             use_globals = Label()
             instructions.extend([
+                Instr("POP_TOP"),  # The leaf no longer needs the target index.
                 Instr("LOAD_FAST", namespace),
                 Instr("COPY", 1),
                 Instr("POP_JUMP_IF_NONE", use_globals),
@@ -76,7 +114,7 @@ def _resolver_code(
         middle = (start + stop) // 2
         upper = Label()
         instructions.extend([
-            Instr("LOAD_FAST", selector),
+            Instr("COPY", 1),
             Instr("LOAD_CONST", middle),
             Instr("COMPARE_OP", Compare.LT),
         ])
@@ -94,7 +132,7 @@ def _resolver_code(
     resolver.filename = module.co_filename
     resolver.first_lineno = max(1, module.co_firstlineno)
     resolver.argcount = 2
-    resolver.argnames = [selector, namespace]
+    resolver.argnames = ["slot", namespace]
     resolver.flags = CompilerFlags.OPTIMIZED | CompilerFlags.NEWLOCALS
     return resolver.to_code()
 
@@ -192,15 +230,18 @@ class CallDispatch(Module):
                 break
 
         rng.shuffle(targets)
-        # Compose permutations between the caller's slot and the final leaf.
-        tables = []
-        leaves = list(range(len(targets)))
-        for _ in range(self.hops):
-            table = list(range(len(targets)))
-            rng.shuffle(table)
-            tables.append(tuple(table))
-            leaves = [table[index] for index in leaves]
-        slots = {targets[leaf]: slot for slot, leaf in enumerate(leaves)}
-        dispatcher = _resolver_code(code, resolver, targets, tables)
+        # Each route has exactly hops edges. Nonnegative entries lead to a
+        # table slot, and negative entries encode a destination as ~index.
+        width = len(targets)
+        intermediate = list(range(width, width * self.hops))
+        rng.shuffle(intermediate)
+        nodes = [*range(width), *intermediate]
+        routes = [0] * len(nodes)
+        for origin, destination in zip(nodes, intermediate):
+            routes[origin] = destination
+        for index, node in enumerate(nodes[-width:]):
+            routes[node] = ~index
+        slots = {target: slot for slot, target in enumerate(targets)}
+        dispatcher = _resolver_code(code, resolver, targets, tuple(routes))
         result, _ = _rewrite_calls(code, resolver, slots, dispatcher)
         return result
