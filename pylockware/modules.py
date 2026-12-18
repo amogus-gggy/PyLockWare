@@ -34,6 +34,11 @@ class Module(ABC):
     def start(self, context: BuildContext) -> None:
         """Initialize shared state once before visiting files."""
 
+    def transform_source(self, source: bytes, relative: Path,
+                         context: BuildContext) -> bytes:
+        """Optionally transform source before CPython compiles it."""
+        return source
+
     @abstractmethod
     def transform(self, code: CodeType, relative: Path, context: BuildContext) -> CodeType:
         """Return the updated module code object for a source-relative Python path."""

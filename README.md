@@ -58,6 +58,14 @@ arguments. In the Python API, enable it with `Registry(Signature(), CfgMut())`,
 importing `CfgMut` from `pylockware`. Its `seed`, `pad`, `bogus`, and `tramp`
 options control repeatability and the frequency of each change.
 
+Use `pylockware build src -o dist --state-machine` to flatten eligible
+function-level `if` statements into randomized state dispatch loops. In the
+Python API, enable it with `Registry(Signature(), StateMachine())`, importing
+`StateMachine` from `pylockware`. Its `seed`, `probability`, and `junk_states`
+options control repeatability, coverage, and unreachable dispatcher cases.
+Functions that inspect their namespaces and branches containing `break` or
+`continue` are left unchanged to preserve their behavior.
+
 Use `pylockware build src -o dist --loop-obfuscate` to apply the bytecode
 loop transform to modules and nested code objects. A standalone `await` or
 `yield from` does not count as a loop. The transform preserves local slots, including

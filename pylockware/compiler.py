@@ -16,6 +16,10 @@ def compile_module(source: Path, target: Path, relative: Path,
     raw = source.read_bytes()
     filename = relative.as_posix()
     try:
+        for module in modules:
+            raw = module.transform_source(raw, relative, context)
+            if not isinstance(raw, bytes):
+                raise TypeError(f"{module.name}.transform_source must return bytes")
         code = compile(raw, filename, "exec", dont_inherit=True)
         for module in modules:
             code = module.transform(code, relative, context)

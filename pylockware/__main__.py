@@ -10,6 +10,7 @@ from .loop_obfuscate import LoopObfuscate
 from .modules import Registry
 from .project import build
 from .signature import Signature
+from .state_machine import StateMachine
 
 
 def main() -> None:
@@ -22,6 +23,8 @@ def main() -> None:
                         help="Insert a dead branch at each module's bytecode entry")
     parser.add_argument("--cfgmut", action="store_true",
                         help="Obfuscate control flow in compiled code objects")
+    parser.add_argument("--state-machine", action="store_true",
+                        help="Flatten eligible function branches into state dispatchers")
     parser.add_argument("--loop-obfuscate", action="store_true",
                         help="Prevent decompilers from recognizing compiled loops")
     parser.add_argument("--call-dispatch", action="store_true",
@@ -40,12 +43,15 @@ def main() -> None:
             transforms.append(DeadBranch())
         if args.cfgmut:
             transforms.append(CfgMut())
+        if args.state_machine:
+            transforms.append(StateMachine())
         if args.loop_obfuscate:
             transforms.append(LoopObfuscate())
         if args.call_dispatch:
             transforms.append(CallDispatch())
         registry = Registry(*transforms) if (
-            args.dead_branch or args.cfgmut or args.loop_obfuscate or args.call_dispatch
+            args.dead_branch or args.cfgmut or args.state_machine
+            or args.loop_obfuscate or args.call_dispatch
         ) else None
         count = build(source, output, registry=registry)
     except (OSError, ValueError, TypeError, py_compile.PyCompileError) as error:

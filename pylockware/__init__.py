@@ -8,8 +8,9 @@ from .names import NameGenerator
 from .call_dispatch import CallDispatch
 from .project import build
 from .signature import Signature
+from .state_machine import StateMachine
 
 __all__ = [
     "BuildContext", "CallDispatch", "CfgMut", "DeadBranch", "LoopObfuscate", "Module",
-    "NameGenerator", "Registry", "Signature", "build",
+    "NameGenerator", "Registry", "Signature", "StateMachine", "build",
 ]
