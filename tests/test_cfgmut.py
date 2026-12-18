@@ -55,6 +55,33 @@ class CfgMutTests(unittest.TestCase):
         self.assertEqual(first.co_code, second.co_code)
         self.assertEqual(first.co_exceptiontable, second.co_exceptiontable)
 
+    def test_branch_trampolines_run_state_compensation(self):
+        source = """def work(x):
+    if (x + 1) == 1:
+        x = x + 3
+    else:
+        x = x * 0
+    x = x + 1
+    if (x + 3) == 4:
+        x = x + 3
+    else:
+        x = x * 3
+    return x
+result = [work(x) for x in range(-2, 3)]
+"""
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            input_dir = root / "src"
+            input_dir.mkdir()
+            (input_dir / "main.py").write_text(source)
+
+            build(input_dir, root / "out", registry=Registry(CfgMut(
+                seed=0, pad=1, bogus=1, tramp=1
+            )))
+            namespace = runpy.run_path(str(root / "out" / "main.pyc"))
+
+        self.assertEqual(namespace["result"], [4, 4, 12, 4, 4])
+
     def test_rejects_invalid_probabilities(self):
         for kwargs in ({"pad": -0.1}, {"bogus": 1.1}, {"tramp": "often"}):
             with self.subTest(kwargs=kwargs), self.assertRaises(ValueError):

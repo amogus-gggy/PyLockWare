@@ -269,10 +269,20 @@ class CfgMut(Module):
 
             for index, it in enumerate(items):
                 if it.label in trampolines:
+                    # The normal fallthrough path must skip the out-of-line
+                    # trampolines inserted at this target. Explicit branches
+                    # enter their own labeled trampoline and jump back here.
+                    bypass = mk("JUMP_FORWARD", it.label)
+                    emit_new([bypass], it.location)
                     tgt_idx = len(transformed)
                     for entry in trampolines.pop(it.label):
                         seq = (_affine_items(*_compose(guards, entry["src"], tgt_idx),
                                              si, const) if state else [])
+                        if seq:
+                            # The incoming branch must enter before the state
+                            # compensation, not at the final trampoline jump.
+                            seq[0].label = entry["jump"].label
+                            entry["jump"].label = None
                         seq.append(entry["jump"])
                         emit_new(seq, it.location)
 
