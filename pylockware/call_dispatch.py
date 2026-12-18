@@ -214,7 +214,7 @@ class CallDispatch(Module):
         if not targets:
             return code
 
-        resolver = context.names.allocate(code, relative, prefix="_plw_call_")
+        resolver = context.names.allocate(code)
         rng = random.Random(f"{relative.as_posix()}:{self.name}:{self.hops}")
         rng.shuffle(targets)
         # Each route has exactly hops edges. Nonnegative entries lead to a

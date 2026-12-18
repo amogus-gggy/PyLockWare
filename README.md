@@ -110,10 +110,9 @@ build(Path("src"), Path("dist"), registry=registry)
 - Each build snapshots the registry and creates a fresh BuildContext.
   Its source and output are absolute paths. Store per-build data in state,
   since module instances can be reused across builds.
-- Extensions can reserve an identifier with
-  `context.names.allocate(code, relative, prefix="_plw_helper_")`.
-  The generator checks the module's code and all nested code objects and
-  keeps names reserved across extensions for the duration of the build.
+- Extensions can reserve a neutral identifier with `context.names.allocate(code)`.
+  The generator uses one sequence across the build, checks existing identifiers
+  in the module and its nested code objects, and keeps each allocation reserved.
 - Names default to class names. Override the name property to register
   multiple instances. Duplicate names raise ValueError.
 - Each phase runs in ascending order, preserving registration order for ties.

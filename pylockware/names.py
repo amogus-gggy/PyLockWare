@@ -1,22 +1,26 @@
 """Allocate identifiers for extensions in a single build."""
 
 from hashlib import blake2s
+from itertools import count
 from pathlib import Path
 from types import CodeType
 from unicodedata import normalize
 
 
 class NameGenerator:
-    """Reserve unique names without depending on the output directory."""
+    """Reserve unique names from a build-wide sequence."""
 
     def __init__(self) -> None:
         self._issued: set[str] = set()
-        self._next: dict[tuple[Path, str], int] = {}
+        self._sequence = count()
 
     def allocate(
-        self, code: CodeType, relative: Path, *, prefix: str = "_plw_"
+        self, code: CodeType, relative: Path | None = None, *, prefix: str = "_"
     ) -> str:
-        """Return and reserve a name absent from this module's code tree."""
+        """Return and reserve a name absent from this module's code tree.
+
+        The optional relative path is accepted for compatibility.
+        """
         prefix = normalize("NFKC", prefix)
         if not prefix.isidentifier():
             raise ValueError("The name prefix must be a Python identifier")
@@ -30,16 +34,10 @@ class NameGenerator:
             )
             pending.extend(value for value in current.co_consts if isinstance(value, CodeType))
 
-        path_hash = blake2s(
-            relative.as_posix().encode("utf-8", "surrogatepass"), digest_size=6
-        ).hexdigest()
-        key = (relative, prefix)
-        index = self._next.get(key, 0)
-        # A counter guarantees that each attempt produces a different candidate.
         while True:
-            name = f"{prefix}{path_hash}_{index:x}"
-            index += 1
+            ordinal = str(next(self._sequence)).encode("ascii")
+            suffix = blake2s(ordinal, digest_size=8).hexdigest()
+            name = f"{prefix}{suffix}"
             if name not in occupied and name not in self._issued:
-                self._next[key] = index
                 self._issued.add(name)
                 return name

@@ -19,15 +19,19 @@ from pylockware import (
 class CallDispatchTests(unittest.TestCase):
     def test_resolver_name_avoids_nested_bindings_and_other_extensions(self):
         relative = Path("main.py")
-        prefix = "_plw_call_"
-        initial = NameGenerator().allocate(compile("", "main.py", "exec"), relative, prefix=prefix)
+        initial = NameGenerator().allocate(compile("", "main.py", "exec"))
+        other_file = Path("unrelated.py")
+        self.assertEqual(
+            NameGenerator().allocate(compile("", str(other_file), "exec"), other_file),
+            initial,
+        )
         allocated = []
 
         class ReserveName(Module):
             order = 30
 
             def transform(self, code, relative, context):
-                allocated.append(context.names.allocate(code, relative, prefix=prefix))
+                allocated.append(context.names.allocate(code))
                 return code
 
         with tempfile.TemporaryDirectory() as temp:
@@ -46,7 +50,11 @@ class CallDispatchTests(unittest.TestCase):
             for output in (root / "one", root / "two"):
                 build(source, output, registry=pipeline)
                 namespace = runpy.run_path(str(output / relative.with_suffix(".pyc")))
-                resolver, = (name for name in namespace if name.startswith(prefix))
+                resolver, = (
+                    name for name, value in namespace.items()
+                    if callable(value) and name not in {"with_local", "target"}
+                )
+                self.assertRegex(resolver, r"^_[0-9a-f]{16}$")
                 self.assertEqual(namespace["answer"], 42)
                 self.assertEqual(len({initial, allocated[-1], resolver}), 3)
                 resolvers.append(resolver)
@@ -82,7 +90,7 @@ class CallDispatchTests(unittest.TestCase):
                         value.co_name: value for value in code.co_consts
                         if isinstance(value, CodeType)
                     }
-                    resolver, = (name for name in functions if name.startswith("_plw_call_"))
+                    resolver, = functions.keys() - {"add", "calculate"}
                     for caller, target in ((code, "calculate"), (functions["calculate"], "add")):
                         loads = [
                             op.argval for op in dis.get_instructions(caller)
