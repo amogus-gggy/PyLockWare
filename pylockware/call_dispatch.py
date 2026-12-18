@@ -1,412 +1,206 @@
-"""Bytecode-only dispatch for calls to module-level functions."""
-
-from __future__ import annotations
+"""Replace named module function call targets with bytecode resolver calls."""
 
 import dis
-import inspect
 import random
 import sys
 from pathlib import Path
 from types import CodeType
 
-from bytecode import Bytecode, CompilerFlags, Instr, Label
+from bytecode import BinaryOp, Bytecode, Compare, CompilerFlags, Instr, Label
+from bytecode.instr import InstrLocation
 
 from .modules import BuildContext, Module
 
 __all__ = ["CallDispatch"]
 
+_NULL_FIRST = sys.version_info < (3, 13)
+_ARTIFICIAL = InstrLocation(None, None, None, None)
 
-def _named_code(code: CodeType) -> dict[str, CodeType]:
-    """Return module-level function code objects, excluding class bodies."""
-    functions: dict[str, CodeType] = {}
+
+def _function_names(code: CodeType) -> set[str]:
+    names = set()
     for value in code.co_consts:
-        if not isinstance(value, CodeType) or value.co_name.startswith("<"):
+        if not isinstance(value, CodeType):
             continue
-        if "__qualname__" in value.co_names and "__module__" in value.co_names:
-            continue
-        functions[value.co_name] = value
-    return functions
-
-
-def _referenced_names(code: CodeType) -> set[str]:
-    """Collect global/name lookups from a module and all nested code objects."""
-    names: set[str] = set()
-    stack = [code]
-    seen: set[int] = set()
-    while stack:
-        current = stack.pop()
-        if id(current) in seen:
-            continue
-        seen.add(id(current))
-        for value in current.co_consts:
-            if isinstance(value, CodeType):
-                stack.append(value)
-        for instruction in dis.get_instructions(current):
-            if instruction.opname in ("LOAD_NAME", "LOAD_GLOBAL") and isinstance(
-                instruction.argval, str
-            ):
-                names.add(instruction.argval)
+        if value.co_name.startswith("<generic parameters of "):
+            names.update(_function_names(value))
+        elif not value.co_name.startswith("<") and value.co_flags & CompilerFlags.OPTIMIZED:
+            names.add(value.co_name)
     return names
 
 
-def _free_names(
-    code: CodeType, rng: random.Random, hops: int
-) -> tuple[tuple[str, ...], str, str]:
-    """Choose hidden module globals that do not collide with user names."""
-    taken = set(code.co_names) | _referenced_names(code) | set(_named_code(code))
-    names: list[str] = []
-    for role in [*(f"t{i}" for i in range(hops)), "call", "wrap"]:
-        candidate = f"_plw_{role}_{rng.randrange(0x10000, 0xFFFFFF):x}"
-        while candidate in taken:
-            candidate = f"_plw_{role}_{rng.randrange(0x10000, 0xFFFFFF):x}"
-        taken.add(candidate)
-        names.append(candidate)
-    return tuple(names[:hops]), names[hops], names[hops + 1]
+def _all_names(code: CodeType) -> set[str]:
+    names = set(code.co_names)
+    for value in code.co_consts:
+        if isinstance(value, CodeType):
+            names.update(_all_names(value))
+    return names
 
 
-def _make_code(
-    *,
-    name: str,
-    filename: str,
-    first_lineno: int,
-    argcount: int,
-    argnames: list[str],
-    flags: CompilerFlags,
-    instructions: list,
+def _resolver_code(
+    module: CodeType, name: str, targets: list[str], tables: list[tuple[int, ...]]
 ) -> CodeType:
-    """Assemble a code object directly from instructions and metadata."""
-    bytecode = Bytecode(instructions)
-    bytecode.name = name
-    bytecode.qualname = name
-    bytecode.filename = filename
-    bytecode.first_lineno = max(1, first_lineno)
-    bytecode.argcount = argcount
-    bytecode.posonlyargcount = 0
-    bytecode.kwonlyargcount = 0
-    bytecode.argnames = argnames
-    bytecode.flags = flags
-    return bytecode.to_code()
-
-
-def _make_function_instruction() -> Instr:
-    """Return the MAKE_FUNCTION form accepted by this CPython version."""
-    try:
-        return Instr("MAKE_FUNCTION", 0)
-    except ValueError:  # Python 3.13 removed its zero-valued operand.
-        return Instr("MAKE_FUNCTION")
-
-
-def _dispatcher_code(
-    *,
-    filename: str,
-    first_lineno: int,
-    dispatcher_name: str,
-    tables: tuple[str, ...],
-) -> CodeType:
-    """Build ``dispatch(token, args, kwargs)`` without Python source text."""
-    lookup = [
-        *(Instr("LOAD_GLOBAL", (False, table)) for table in reversed(tables)),
-        Instr("LOAD_FAST", "token"),
-        *(Instr("BINARY_SUBSCR") for _ in tables),
-    ]
-    call_prefix = (
-        [*lookup, Instr("PUSH_NULL")]
-        if sys.version_info >= (3, 13)
-        else [Instr("PUSH_NULL"), *lookup]
-    )
+    """Resolve a slot to the current binding in the caller's lookup scope."""
+    selector = "slot"
+    namespace = "namespace"
+    result = Label()
     instructions = [
         Instr("RESUME", 0),
-        *call_prefix,
-        Instr("LOAD_FAST", "args"),
-        Instr("BUILD_MAP", 0),
-        Instr("LOAD_FAST", "kwargs"),
-        Instr("DICT_MERGE", 1),
-        Instr("CALL_FUNCTION_EX", 1),
-        Instr("RETURN_VALUE"),
+        *(Instr("LOAD_CONST", table) for table in reversed(tables)),
+        Instr("LOAD_FAST", selector),
     ]
-    flags = CompilerFlags.OPTIMIZED | CompilerFlags.NEWLOCALS
-    return _make_code(
-        name=dispatcher_name,
-        filename=filename,
-        first_lineno=first_lineno,
-        argcount=3,
-        argnames=["token", "args", "kwargs"],
-        flags=flags,
-        instructions=instructions,
-    )
+    for _ in tables:
+        if "BINARY_SUBSCR" in dis.opmap:
+            instructions.append(Instr("BINARY_SUBSCR"))
+        else:
+            instructions.append(Instr("BINARY_OP", BinaryOp.SUBSCR))
+    instructions.append(Instr("STORE_FAST", selector))
+
+    def emit_targets(start: int, stop: int) -> None:
+        if stop - start == 1:
+            target = targets[start]
+            use_globals = Label()
+            instructions.extend([
+                Instr("LOAD_FAST", namespace),
+                Instr("COPY", 1),
+                Instr("POP_JUMP_IF_NONE", use_globals),
+                Instr("LOAD_FROM_DICT_OR_GLOBALS", target),
+                Instr("JUMP_FORWARD", result),
+                use_globals,
+                Instr("POP_TOP"),
+                Instr("LOAD_GLOBAL", (False, target)),
+                Instr("JUMP_FORWARD", result),
+            ])
+            return
+
+        middle = (start + stop) // 2
+        upper = Label()
+        instructions.extend([
+            Instr("LOAD_FAST", selector),
+            Instr("LOAD_CONST", middle),
+            Instr("COMPARE_OP", Compare.LT),
+        ])
+        if "TO_BOOL" in dis.opmap:
+            instructions.append(Instr("TO_BOOL"))
+        instructions.append(Instr("POP_JUMP_IF_FALSE", upper))
+        emit_targets(start, middle)
+        instructions.append(upper)
+        emit_targets(middle, stop)
+
+    emit_targets(0, len(targets))
+    instructions.extend([result, Instr("RETURN_VALUE")])
+    resolver = Bytecode(instructions)
+    resolver.name = resolver.qualname = name
+    resolver.filename = module.co_filename
+    resolver.first_lineno = max(1, module.co_firstlineno)
+    resolver.argcount = 2
+    resolver.argnames = [selector, namespace]
+    resolver.flags = CompilerFlags.OPTIMIZED | CompilerFlags.NEWLOCALS
+    return resolver.to_code()
 
 
-def _wrapper_code(
-    *,
-    filename: str,
-    function_code: CodeType,
-    function_name: str,
-    dispatcher_name: str,
-    token: int,
-) -> CodeType:
-    """Build a forwarding wrapper with native sync/coroutine/generator flags."""
-    flags = (
-        CompilerFlags.OPTIMIZED
-        | CompilerFlags.NEWLOCALS
-        | CompilerFlags.VARARGS
-        | CompilerFlags.VARKEYWORDS
-    )
-    instructions = [
-        Instr("RESUME", 0),
-        Instr("LOAD_GLOBAL", (True, dispatcher_name)),
-        Instr("LOAD_CONST", token),
-        Instr("LOAD_FAST", "args"),
-        Instr("LOAD_FAST", "kwargs"),
-        Instr("CALL", 3),
-        Instr("RETURN_VALUE"),
-    ]
-    yield_operand = 1 if sys.version_info >= (3, 13) else 2
+def _rewrite_calls(
+    code: CodeType, resolver: str, slots: dict[str, int],
+    bootstrap: CodeType | None = None,
+) -> tuple[CodeType, int]:
+    bytecode = Bytecode.from_code(code)
+    rewritten = []
+    count = 0
+    for index, item in enumerate(bytecode):
+        if not isinstance(item, Instr):
+            rewritten.append(item)
+            continue
 
-    if function_code.co_flags & inspect.CO_COROUTINE:
-        flags |= CompilerFlags.COROUTINE
-        end, start = Label(), Label()
-        instructions = [
-            Instr("RETURN_GENERATOR"),
-            Instr("POP_TOP"),
-            Instr("RESUME", 0),
-            Instr("LOAD_GLOBAL", (True, dispatcher_name)),
-            Instr("LOAD_CONST", token),
-            Instr("LOAD_FAST", "args"),
-            Instr("LOAD_FAST", "kwargs"),
-            Instr("CALL", 3),
-            Instr("GET_AWAITABLE", 0),
-            Instr("LOAD_CONST", None),
-            start,
-            Instr("SEND", end),
-            Instr("YIELD_VALUE", yield_operand),
-            Instr("RESUME", 3),
-            Instr("JUMP_BACKWARD_NO_INTERRUPT", start),
-            end,
-            Instr("END_SEND"),
-            Instr("RETURN_VALUE"),
-        ]
-    elif function_code.co_flags & inspect.CO_GENERATOR:
-        flags |= CompilerFlags.GENERATOR
-        end, start = Label(), Label()
-        instructions = [
-            Instr("RETURN_GENERATOR"),
-            Instr("POP_TOP"),
-            Instr("RESUME", 0),
-            Instr("LOAD_GLOBAL", (True, dispatcher_name)),
-            Instr("LOAD_CONST", token),
-            Instr("LOAD_FAST", "args"),
-            Instr("LOAD_FAST", "kwargs"),
-            Instr("CALL", 3),
-            Instr("GET_YIELD_FROM_ITER"),
-            Instr("LOAD_CONST", None),
-            start,
-            Instr("SEND", end),
-            Instr("YIELD_VALUE", yield_operand),
-            Instr("RESUME", 2),
-            Instr("JUMP_BACKWARD_NO_INTERRUPT", start),
-            end,
-            Instr("END_SEND"),
-            Instr("POP_TOP"),
-            Instr("LOAD_CONST", None),
-            Instr("RETURN_VALUE"),
-        ]
+        if item.name == "LOAD_CONST" and isinstance(item.arg, CodeType):
+            nested, child_count = _rewrite_calls(item.arg, resolver, slots)
+            count += child_count
+            rewritten.append(Instr("LOAD_CONST", nested, location=item.location))
+            continue
 
-    return _make_code(
-        name=function_name,
-        filename=filename,
-        first_lineno=function_code.co_firstlineno,
-        argcount=0,
-        argnames=["args", "kwargs"],
-        flags=flags,
-        instructions=instructions,
-    )
+        global_call = item.name == "LOAD_GLOBAL" and item.arg[0] and item.arg[1] in slots
+        name_call = item.name == "LOAD_NAME" and item.arg in slots
+        if name_call:
+            null_index = index - 1 if _NULL_FIRST else index + 1
+            null = bytecode[null_index] if 0 <= null_index < len(bytecode) else None
+            name_call = isinstance(null, Instr) and null.name == "PUSH_NULL"
 
+        if global_call or name_call:
+            location = item.location
+            target = item.arg[1] if global_call else item.arg
+            # LOAD_GLOBAL with the low bit set supplies the original CALL's
+            # NULL as well as its target. LOAD_NAME has a separate PUSH_NULL.
+            if global_call and _NULL_FIRST:
+                rewritten.append(Instr("PUSH_NULL", location=location))
+            rewritten.extend([
+                Instr("LOAD_GLOBAL", (True, resolver), location=location),
+                Instr("LOAD_CONST", slots[target], location=location),
+                Instr("LOAD_LOCALS", location=location) if name_call
+                else Instr("LOAD_CONST", None, location=location),
+                Instr("CALL", 2, location=location),
+            ])
+            if global_call and not _NULL_FIRST:
+                rewritten.append(Instr("PUSH_NULL", location=location))
+            count += 1
+        else:
+            rewritten.append(item)
 
-def _set_wrapper_metadata(wrapper_name: str, function_name: str) -> list:
-    """Copy the observable function metadata without importing functools."""
-    instructions = [
-        Instr("LOAD_NAME", function_name),
-        Instr("LOAD_NAME", wrapper_name),
-        Instr("STORE_ATTR", "__wrapped__"),
-    ]
-    for attribute in (
-        "__defaults__",
-        "__kwdefaults__",
-        "__annotations__",
-        "__doc__",
-        "__module__",
-        "__qualname__",
-    ):
-        instructions.extend(
-            [
-                Instr("LOAD_NAME", function_name),
-                Instr("LOAD_ATTR", (False, attribute)),
-                Instr("LOAD_NAME", wrapper_name),
-                Instr("STORE_ATTR", attribute),
-            ]
-        )
-    instructions.extend(
-        [
-            Instr("BUILD_MAP", 0),
-            Instr("LOAD_NAME", function_name),
-            Instr("LOAD_ATTR", (False, "__dict__")),
-            Instr("DICT_UPDATE", 1),
-            Instr("LOAD_NAME", wrapper_name),
-            Instr("STORE_ATTR", "__dict__"),
-        ]
-    )
-    return instructions
+        if bootstrap is not None and item.name == "RESUME" and item.arg == 0:
+            make_function = (
+                Instr("MAKE_FUNCTION", 0, location=_ARTIFICIAL)
+                if _NULL_FIRST else Instr("MAKE_FUNCTION", location=_ARTIFICIAL)
+            )
+            rewritten.extend([
+                Instr("LOAD_CONST", bootstrap, location=_ARTIFICIAL),
+                make_function,
+                Instr("STORE_GLOBAL", resolver, location=_ARTIFICIAL),
+            ])
+
+    if not count:
+        return code, 0
+
+    bytecode[:] = rewritten
+    # Retain reserved slots even when the compiler optimized away their uses.
+    bytecode.argnames = list(code.co_varnames)
+    return bytecode.to_code(), count
 
 
 class CallDispatch(Module):
-    """Routes referenced module-level function calls through bytecode tables.
+    """Resolve calls to module-level functions through a shared bytecode function."""
 
-    ``order = 60`` — after ``CfgMut``, before ``LoopObfuscate``.
-    """
-
-    order = 60
+    # CfgMut inserts jumps between instructions of the call protocol.
+    order = 40
 
     def __init__(self, *, hops: int = 3) -> None:
         if isinstance(hops, bool) or not isinstance(hops, int) or not 1 <= hops <= 8:
             raise ValueError("hops must be an int in [1, 8]")
         self.hops = hops
 
-    def start(self, context: BuildContext) -> None:
-        context.state[f"{self.name}.wrapped"] = 0
-
     def transform(
         self, code: CodeType, relative: Path, context: BuildContext
     ) -> CodeType:
         if code.co_name != "<module>":
             return code
-
-        functions = _named_code(code)
-        targets = {
-            name
-            for name, function_code in functions.items()
-            if name in _referenced_names(code)
-            and not function_code.co_flags & inspect.CO_ASYNC_GENERATOR
-        }
+        targets = sorted(_function_names(code))
         if not targets:
             return code
 
         rng = random.Random(f"{relative.as_posix()}:{self.name}:{self.hops}")
-        tables, dispatcher_name, wrapper_name = _free_names(code, rng, self.hops)
-        filename = code.co_filename or relative.as_posix()
-        bytecode = Bytecode.from_code(code)
-        items = list(bytecode)
-        entry = next(
-            (
-                index
-                for index, item in enumerate(items)
-                if isinstance(item, Instr) and item.name == "RESUME"
-            ),
-            None,
-        )
-        if entry is None:
-            return code
+        names = _all_names(code)
+        while True:
+            resolver = f"_plw_call_{rng.randrange(1 << 24):06x}"
+            if resolver not in names:
+                break
 
-        dispatcher = _dispatcher_code(
-            filename=filename,
-            first_lineno=code.co_firstlineno,
-            dispatcher_name=dispatcher_name,
-            tables=tables,
-        )
-        bootstrap = [
-            *(
-                instruction
-                for table in tables
-                for instruction in (
-                    Instr("BUILD_MAP", 0),
-                    Instr("STORE_NAME", table),
-                )
-            ),
-            Instr("LOAD_CONST", dispatcher),
-            _make_function_instruction(),
-            Instr("STORE_NAME", dispatcher_name),
-        ]
-        after: dict[int, list] = {entry: bootstrap}
-
-        tokens: set[int] = set()
-        keys: set[int] = set()
-        wrapped = 0
-        for store_index, item in enumerate(items):
-            if not (isinstance(item, Instr) and item.name == "STORE_NAME"):
-                continue
-            function_name = item.arg
-            function_code = functions.get(function_name)
-            if function_name not in targets or function_code is None:
-                continue
-
-            token = rng.randrange(0x10000, 0x7FFFFFFF)
-            while token in tokens or token in keys:
-                token = rng.randrange(0x10000, 0x7FFFFFFF)
-            tokens.add(token)
-            chain = [token]
-            for _ in range(self.hops - 1):
-                key = rng.randrange(0x10000, 0x7FFFFFFF)
-                while key in tokens or key in keys:
-                    key = rng.randrange(0x10000, 0x7FFFFFFF)
-                keys.add(key)
-                chain.append(key)
-
-            wrapper = _wrapper_code(
-                filename=filename,
-                function_code=function_code,
-                function_name=function_name,
-                dispatcher_name=dispatcher_name,
-                token=token,
-            )
-            skip_wrapper = Label()
-            extra = []
-            extra.extend(
-                [
-                    Instr("LOAD_NAME", function_name),
-                    Instr("LOAD_ATTR", (False, "__class__")),
-                    Instr("LOAD_NAME", dispatcher_name),
-                    Instr("LOAD_ATTR", (False, "__class__")),
-                    Instr("IS_OP", 0),
-                    Instr("POP_JUMP_IF_FALSE", skip_wrapper),
-                ]
-            )
-            for table_index, table in enumerate(tables):
-                # Each table maps one random key to the next hop or function.
-                value = (
-                    [Instr("LOAD_CONST", chain[table_index + 1])]
-                    if table_index + 1 < self.hops
-                    else [Instr("LOAD_NAME", function_name)]
-                )
-                extra.extend(
-                    [
-                        *value,
-                        Instr("LOAD_NAME", table),
-                        Instr("LOAD_CONST", chain[table_index]),
-                        Instr("STORE_SUBSCR"),
-                    ]
-                )
-            extra.extend(
-                [
-                    Instr("LOAD_CONST", wrapper),
-                    _make_function_instruction(),
-                    Instr("STORE_NAME", wrapper_name),
-                    *_set_wrapper_metadata(wrapper_name, function_name),
-                    Instr("LOAD_NAME", wrapper_name),
-                    Instr("STORE_NAME", function_name),
-                    Instr("DELETE_NAME", wrapper_name),
-                    skip_wrapper,
-                ]
-            )
-            after[store_index] = extra
-            wrapped += 1
-
-        if not wrapped:
-            return code
-
-        result: list = []
-        for index, item in enumerate(items):
-            result.append(item)
-            result.extend(after.get(index, ()))
-
-        bytecode[:] = result
-        context.state[f"{self.name}.wrapped"] += wrapped
-        return bytecode.to_code()
+        rng.shuffle(targets)
+        # Compose permutations between the caller's slot and the final leaf.
+        tables = []
+        leaves = list(range(len(targets)))
+        for _ in range(self.hops):
+            table = list(range(len(targets)))
+            rng.shuffle(table)
+            tables.append(tuple(table))
+            leaves = [table[index] for index in leaves]
+        slots = {targets[leaf]: slot for slot, leaf in enumerate(leaves)}
+        dispatcher = _resolver_code(code, resolver, targets, tables)
+        result, _ = _rewrite_calls(code, resolver, slots, dispatcher)
+        return result

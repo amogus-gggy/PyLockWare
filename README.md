@@ -68,14 +68,15 @@ objects retain the legacy invalid operand, which can break `dis` and
 `inspect`. In the Python API, import
 `LoopObfuscate` from `pylockware` and use `Registry(Signature(), LoopObfuscate())`.
 
-Use `pylockware build src -o dist --call-dispatch` to wrap referenced module-level
-functions with a layered call dispatcher. It supports synchronous and asynchronous
-functions; nested functions, class methods and built-ins are left unchanged. In the
-Python API, import `CallDispatch` from `pylockware` and use
-`Registry(Signature(), CallDispatch())`.
-The dispatcher and wrappers are assembled directly from bytecode instructions; no
-Python source template is compiled to create them. Set `CallDispatch(hops=1..8)` to
-choose the lookup-chain depth.
+Use `pylockware build src -o dist --call-dispatch` to route direct calls by name
+to functions defined in the same module through a shared resolver. The resolver
+returns the current callable before argument evaluation. Calls can originate in
+module code, function bodies or class bodies. Attribute calls and calls through
+local variables are outside this transform's scope.
+
+The resolver and call-site changes are assembled directly from CPython instructions.
+In the Python API, enable it with `Registry(Signature(), CallDispatch())` and set
+`hops` to an integer from 1 to 8 to choose the number of table lookups.
 
 Pass a registry to replace the defaults. An empty `Registry()` disables all
 extensions. The following example includes the signature and reports how
