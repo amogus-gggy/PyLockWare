@@ -11,10 +11,48 @@ import unittest
 from pathlib import Path
 from types import CodeType
 
-from pylockware import CallDispatch, CfgMut, LoopObfuscate, Registry, Signature, build
+from pylockware import (
+    CallDispatch, CfgMut, LoopObfuscate, Module, NameGenerator, Registry, Signature, build,
+)
 
 
 class CallDispatchTests(unittest.TestCase):
+    def test_resolver_name_avoids_nested_bindings_and_other_extensions(self):
+        relative = Path("main.py")
+        prefix = "_plw_call_"
+        initial = NameGenerator().allocate(compile("", "main.py", "exec"), relative, prefix=prefix)
+        allocated = []
+
+        class ReserveName(Module):
+            order = 30
+
+            def transform(self, code, relative, context):
+                allocated.append(context.names.allocate(code, relative, prefix=prefix))
+                return code
+
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            source = root / "src"
+            source.mkdir()
+            (source / relative).write_text(
+                f"def with_local({initial}):\n"
+                f"    return {initial}\n"
+                "def target():\n"
+                "    return 42\n"
+                "answer = target()\n"
+            )
+            pipeline = Registry(ReserveName(), CallDispatch())
+            resolvers = []
+            for output in (root / "one", root / "two"):
+                build(source, output, registry=pipeline)
+                namespace = runpy.run_path(str(output / relative.with_suffix(".pyc")))
+                resolver, = (name for name in namespace if name.startswith(prefix))
+                self.assertEqual(namespace["answer"], 42)
+                self.assertEqual(len({initial, allocated[-1], resolver}), 3)
+                resolvers.append(resolver)
+            self.assertEqual(allocated[0], allocated[1])
+            self.assertEqual(resolvers[0], resolvers[1])
+
     def test_module_and_function_call_sites_resolve_targets(self):
         with tempfile.TemporaryDirectory() as temp:
             root = Path(temp)

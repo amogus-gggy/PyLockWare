@@ -29,14 +29,6 @@ def _function_names(code: CodeType) -> set[str]:
     return names
 
 
-def _all_names(code: CodeType) -> set[str]:
-    names = set(code.co_names)
-    for value in code.co_consts:
-        if isinstance(value, CodeType):
-            names.update(_all_names(value))
-    return names
-
-
 def _resolver_code(
     module: CodeType, name: str, targets: list[str], routes: tuple[int, ...]
 ) -> CodeType:
@@ -222,13 +214,8 @@ class CallDispatch(Module):
         if not targets:
             return code
 
+        resolver = context.names.allocate(code, relative, prefix="_plw_call_")
         rng = random.Random(f"{relative.as_posix()}:{self.name}:{self.hops}")
-        names = _all_names(code)
-        while True:
-            resolver = f"_plw_call_{rng.randrange(1 << 24):06x}"
-            if resolver not in names:
-                break
-
         rng.shuffle(targets)
         # Each route has exactly hops edges. Nonnegative entries lead to a
         # table slot, and negative entries encode a destination as ~index.

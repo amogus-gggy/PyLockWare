@@ -5,6 +5,8 @@ from abc import ABC, abstractmethod
 from dataclasses import dataclass, field
 from pathlib import Path
 
+from .names import NameGenerator
+
 
 @dataclass(frozen=True)
 class BuildContext:
@@ -14,6 +16,9 @@ class BuildContext:
     output: Path
     # Prefix keys with the module name to avoid accidental collisions.
     state: dict[str, object] = field(default_factory=dict)
+    names: NameGenerator = field(
+        default_factory=NameGenerator, init=False, repr=False, compare=False,
+    )
 
 
 class Module(ABC):
